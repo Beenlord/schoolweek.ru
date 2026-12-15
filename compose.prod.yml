@@ -4,6 +4,7 @@ services:
 
   app:
     image: lemonade-php:prod
+    restart: unless-stopped
     build:
       context: .
       target: prod
@@ -31,6 +32,7 @@ services:
     container_name: "${APP_NAME}_0_APP"
 
   limonade-app:
+    restart: unless-stopped
     build:
       context: .
       target: web
@@ -43,6 +45,7 @@ services:
 
   mariadb:
     image: mariadb:11.1
+    restart: unless-stopped
     volumes:
       - mdb_data:/var/lib/mysql
     environment:
@@ -62,6 +65,7 @@ services:
 
   redis:
     image: redis:7
+    restart: unless-stopped
     volumes:
       - redis_data:/data
     healthcheck:
