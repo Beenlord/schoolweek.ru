@@ -3,6 +3,7 @@ name: 'Lemonade'
 services:
 
   app:
+    image: lemonade-php:dev
     build:
       context: .
       target: dev

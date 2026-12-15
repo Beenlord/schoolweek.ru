@@ -3,6 +3,7 @@ name: 'Lemonade'
 services:
 
   app:
+    image: lemonade-php:prod
     build:
       context: .
       target: prod
@@ -16,7 +17,7 @@ services:
       DB_USERNAME: ${DB_USERNAME:-${APP_NAME}}
       DB_PASSWORD: ${DB_PASSWORD:-${APP_NAME}}
     healthcheck:
-      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+      test: ["CMD", "php", "-r", "exit(fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
       interval: 5s
       timeout: 3s
       retries: 12
