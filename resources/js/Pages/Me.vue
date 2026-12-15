@@ -1,32 +1,81 @@
 <script setup>
-import { router, useForm } from '@inertiajs/vue3';
+import { onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import { requestJson } from '@/api.js';
+import { signOut, updateSessionProfile, user } from '@/auth.js';
+import { useApiForm } from '@/composables/useApiForm.js';
 import AppLayout from '@/Layouts/AppLayout.vue';
 
-const props = defineProps({
-    user: { type: Object, required: true },
-    secretQuestions: { type: Array, required: true },
-});
-
-const form = useForm({
-    name: props.user.name,
-    email: props.user.email,
-    timezone: props.user.timezone,
-    secret_question: props.user.secret_question,
+const router = useRouter();
+const accountId = user.value.id;
+const secretQuestions = ref([]);
+const loaded = ref(false);
+const loading = ref(false);
+const loadError = ref('');
+const loggingOut = ref(false);
+const logoutError = ref('');
+const saved = ref(false);
+const { form, submit: submitForm } = useApiForm({
+    name: '',
+    email: '',
+    timezone: '',
+    secret_question: '',
     secret_answer: '',
     current_password: '',
     password: '',
     password_confirmation: '',
 });
 
-function submit() {
-    form.patch('/me', {
-        preserveScroll: true,
-        onSuccess: () => form.reset('current_password', 'password', 'password_confirmation', 'secret_answer'),
-    });
+function fillProfile(data) {
+    for (const field of ['name', 'email', 'timezone', 'secret_question']) {
+        form[field] = data.user[field] ?? '';
+    }
+
+    secretQuestions.value = data.secretQuestions;
+    updateSessionProfile(data.user);
 }
 
-function logout() {
-    router.post('/logout');
+async function loadProfile() {
+    loadError.value = '';
+    loading.value = true;
+
+    try {
+        fillProfile(await requestJson('/api/profile', { accountId }));
+        loaded.value = true;
+    } catch {
+        loadError.value = 'Не удалось загрузить профиль. Проверьте подключение.';
+    } finally {
+        loading.value = false;
+    }
+}
+
+onMounted(loadProfile);
+
+async function submit() {
+    saved.value = false;
+    const data = await submitForm('/api/profile', { method: 'PATCH', accountId });
+
+    if (data) {
+        fillProfile(data);
+        for (const field of ['current_password', 'password', 'password_confirmation', 'secret_answer']) {
+            form[field] = '';
+        }
+        saved.value = true;
+    }
+}
+
+async function logout() {
+    logoutError.value = '';
+    loggingOut.value = true;
+
+    try {
+        await signOut(accountId);
+        await router.replace({ name: 'home' });
+    } catch {
+        logoutError.value = 'Не удалось выйти. Проверьте подключение.';
+    } finally {
+        loggingOut.value = false;
+    }
 }
 </script>
 
@@ -37,6 +86,7 @@ function logout() {
                 <h1 class="text-xl font-bold text-ink sm:text-2xl">Профиль</h1>
                 <button
                     type="button"
+                    :disabled="loggingOut || form.processing"
                     class="rounded-full border border-paper-line px-3 py-1.5 text-sm font-semibold text-ink transition-colors hover:border-accent-dark"
                     @click="logout"
                 >
@@ -44,7 +94,16 @@ function logout() {
                 </button>
             </div>
 
-            <form class="ruled-paper flex flex-col gap-4 rounded-xl bg-paper p-6 shadow-sm ring-1 ring-paper-line/70" @submit.prevent="submit">
+            <p v-if="logoutError" class="mb-4 text-sm text-error" role="alert">{{ logoutError }}</p>
+            <p v-if="loading" class="text-ink-muted" role="status">Загружаем профиль…</p>
+            <div v-if="loadError" class="text-sm text-error" role="alert">
+                {{ loadError }}
+                <button type="button" class="underline" @click="loadProfile">Повторить</button>
+            </div>
+
+            <form v-if="loaded" class="ruled-paper flex flex-col gap-4 rounded-xl bg-paper p-6 shadow-sm ring-1 ring-paper-line/70" @submit.prevent="submit">
+                <p v-if="form.error" class="text-sm text-error" role="alert">{{ form.error }}</p>
+                <p v-if="saved" class="text-sm text-ink-muted" role="status">Профиль сохранён.</p>
                 <div>
                     <label class="mb-1 block text-sm font-semibold text-ink">Имя</label>
                     <input
@@ -130,10 +189,10 @@ function logout() {
                 </fieldset>
 
                 <div class="flex items-center justify-between">
-                    <a href="/now" class="text-sm font-semibold text-ink-muted hover:text-ink">← К дневнику</a>
+                    <RouterLink to="/now" class="text-sm font-semibold text-ink-muted hover:text-ink">← К дневнику</RouterLink>
                     <button
                         type="submit"
-                        :disabled="form.processing"
+                        :disabled="form.processing || loggingOut"
                         class="rounded-full bg-accent px-4 py-2 font-semibold text-ink transition-colors hover:bg-accent-dark disabled:opacity-60"
                     >
                         Сохранить

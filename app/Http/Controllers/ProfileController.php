@@ -3,23 +3,23 @@
 namespace App\Http\Controllers;
 
 use App\Auth\DeviceTokens;
-use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
-use Inertia\Inertia;
-use Inertia\Response;
 
 class ProfileController extends Controller
 {
-    public function edit(Request $request): Response
+    public function show(Request $request): JsonResponse
     {
-        return Inertia::render('Me', [
-            'user' => $request->user()->only(['name', 'email', 'timezone', 'secret_question']),
+        return response()->json([
+            'user' => $request->user()->only([
+                'id', 'name', 'email', 'timezone', 'secret_question',
+            ]),
             'secretQuestions' => config('secret_questions.list'),
         ]);
     }
 
-    public function update(Request $request): RedirectResponse
+    public function update(Request $request): JsonResponse
     {
         $user = $request->user();
 
@@ -60,6 +60,6 @@ class ProfileController extends Controller
             DeviceTokens::revokeOthers($user, $request);
         }
 
-        return back();
+        return $this->show($request);
     }
 }

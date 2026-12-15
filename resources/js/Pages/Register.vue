@@ -1,13 +1,15 @@
 <script setup>
-import { useForm } from '@inertiajs/vue3';
+import { onMounted, ref } from 'vue';
+import { requestJson } from '@/api.js';
+import { acceptSession } from '@/auth.js';
+import { useApiForm } from '@/composables/useApiForm.js';
 import { guessTimezone } from '@/dayjs.js';
 import AuthLayout from '@/Layouts/AuthLayout.vue';
+import { afterLogin } from '@/router.js';
 
-defineProps({
-    secretQuestions: { type: Array, required: true },
-});
-
-const form = useForm({
+const secretQuestions = ref([]);
+const questionsError = ref('');
+const { form, submit: submitForm } = useApiForm({
     name: '',
     email: '',
     password: '',
@@ -17,8 +19,26 @@ const form = useForm({
     secret_answer: '',
 });
 
-function submit() {
-    form.post('/register');
+async function loadQuestions() {
+    questionsError.value = '';
+
+    try {
+        const data = await requestJson('/api/secret-questions');
+        secretQuestions.value = data.secretQuestions;
+    } catch {
+        questionsError.value = 'Не удалось загрузить секретные вопросы.';
+    }
+}
+
+onMounted(loadQuestions);
+
+async function submit() {
+    const result = await submitForm('/api/register');
+
+    if (result) {
+        await acceptSession(result.user);
+        await afterLogin();
+    }
 }
 </script>
 
@@ -27,6 +47,7 @@ function submit() {
         <template #title>Регистрация</template>
 
         <form class="Register RegisterPage flex flex-col gap-4" @submit.prevent="submit">
+            <p v-if="form.error" class="text-sm text-error" role="alert">{{ form.error }}</p>
             <div>
                 <label class="mb-1 block text-sm font-semibold text-ink">Имя</label>
                 <input
@@ -86,6 +107,10 @@ function submit() {
                     <option v-for="q in secretQuestions" :key="q" :value="q">{{ q }}</option>
                 </select>
                 <p v-if="form.errors.secret_question" class="mt-1 text-sm text-error">{{ form.errors.secret_question }}</p>
+                <div v-if="questionsError" class="mt-1 text-sm text-error" role="alert">
+                    {{ questionsError }}
+                    <button type="button" class="underline" @click="loadQuestions">Повторить</button>
+                </div>
             </div>
 
             <div>
@@ -100,7 +125,7 @@ function submit() {
 
             <button
                 type="submit"
-                :disabled="form.processing"
+                :disabled="form.processing || !secretQuestions.length"
                 class="mt-2 rounded-full bg-accent px-4 py-2 font-semibold text-ink transition-colors hover:bg-accent-dark disabled:opacity-60"
             >
                 Зарегистрироваться
@@ -108,7 +133,7 @@ function submit() {
         </form>
 
         <template #footer>
-            <a href="/login" class="hover:text-ink">Уже есть аккаунт? Войти</a>
+            <RouterLink to="/login" class="hover:text-ink">Уже есть аккаунт? Войти</RouterLink>
         </template>
     </AuthLayout>
 </template>

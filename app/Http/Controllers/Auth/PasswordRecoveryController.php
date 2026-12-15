@@ -10,8 +10,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
-use Inertia\Inertia;
-use Inertia\Response;
 
 /**
  * Восстановление пароля без email — три AJAX-шага со страницы /forgot-password
@@ -19,11 +17,6 @@ use Inertia\Response;
  */
 class PasswordRecoveryController extends Controller
 {
-    public function create(): Response
-    {
-        return Inertia::render('ForgotPassword');
-    }
-
     /**
      * Шаг 1: по email вернуть секретный вопрос пользователя.
      */

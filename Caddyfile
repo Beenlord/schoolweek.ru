@@ -1,0 +1,53 @@
+{
+    servers {
+        trusted_proxies static private_ranges
+    }
+}
+
+:80 {
+    encode zstd gzip
+
+    @backend path /api /api/* /docs /docs/*
+    handle @backend {
+        root * /srv/backend
+        php_fastcgi app:9000 {
+            root /app/public
+        }
+    }
+
+    handle /sw.js {
+        root * /srv/frontend
+        rewrite * /build/sw.js
+        header Cache-Control "no-cache"
+        file_server
+    }
+
+    handle /manifest.webmanifest {
+        root * /srv/frontend
+        rewrite * /build/manifest.webmanifest
+        header Cache-Control "no-cache"
+        file_server
+    }
+
+    @files path /build /build/* /favicon /favicon/* /favicon.ico
+    handle @files {
+        root * /srv/frontend
+        header /build/index.html Cache-Control "no-cache"
+        file_server
+    }
+
+    @page {
+        method GET HEAD
+        not path_regexp \.[^/]+$
+    }
+    handle @page {
+        root * /srv/frontend
+        rewrite * /build/index.html
+        header Cache-Control "no-cache"
+        file_server
+    }
+
+    handle {
+        respond 404
+    }
+}

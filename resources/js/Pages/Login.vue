@@ -1,16 +1,25 @@
 <script setup>
-import { useForm } from '@inertiajs/vue3';
+import { useRoute } from 'vue-router';
+import { acceptSession } from '@/auth.js';
+import { useApiForm } from '@/composables/useApiForm.js';
 import AuthLayout from '@/Layouts/AuthLayout.vue';
+import { afterLogin } from '@/router.js';
 
 // Галочки «запомнить меня» нет: вход всегда запоминает пользователя, см. комментарий
 // в AuthenticatedSessionController::store.
-const form = useForm({
+const route = useRoute();
+const { form, submit: submitForm } = useApiForm({
     email: '',
     password: '',
 });
 
-function submit() {
-    form.post('/login');
+async function submit() {
+    const result = await submitForm('/api/login');
+
+    if (result) {
+        await acceptSession(result.user);
+        await afterLogin(route.query.next);
+    }
 }
 </script>
 
@@ -19,6 +28,7 @@ function submit() {
         <template #title>Вход</template>
 
         <form class="Login LoginPage flex flex-col gap-4" @submit.prevent="submit">
+            <p v-if="form.error" class="text-sm text-error" role="alert">{{ form.error }}</p>
             <div>
                 <label class="mb-1 block text-sm font-semibold text-ink">Email</label>
                 <input
@@ -49,8 +59,8 @@ function submit() {
         </form>
 
         <template #footer>
-            <a href="/register" class="hover:text-ink">Ещё нет аккаунта? Зарегистрироваться</a>
-            <a href="/forgot-password" class="hover:text-ink">Забыли пароль?</a>
+            <RouterLink to="/register" class="hover:text-ink">Ещё нет аккаунта? Зарегистрироваться</RouterLink>
+            <RouterLink to="/forgot-password" class="hover:text-ink">Забыли пароль?</RouterLink>
         </template>
     </AuthLayout>
 </template>

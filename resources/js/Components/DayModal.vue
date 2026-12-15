@@ -9,6 +9,7 @@ defineProps({
     title: { type: String, required: true },
     /** Содержимое дня в markdown. */
     modelValue: { type: String, default: '' },
+    saveError: { type: String, default: '' },
     /** Повторяющиеся события, попадающие на этот день. */
     events: { type: Array, default: () => [] },
 });
@@ -64,7 +65,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
                 <!-- Без отступов: их держит сам редактор, а панель внизу должна идти во всю
                      ширину окна, вровень с шапкой. -->
                 <div class="flex min-h-0 flex-1">
-                    <DayEditor
+            <p v-if="saveError" class="px-4 py-2 text-sm text-error" role="alert">{{ saveError }}</p>
+            <DayEditor
                         ref="editorRef"
                         :model-value="modelValue"
                         :events="events"

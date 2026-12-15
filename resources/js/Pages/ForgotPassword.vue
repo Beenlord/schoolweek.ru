@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue';
-import { xsrfToken } from '@/csrf.js';
+import { ApiError, requestJson } from '@/api.js';
 import AuthLayout from '@/Layouts/AuthLayout.vue';
 
 const step = ref(1);
@@ -17,27 +17,11 @@ async function callApi(url, body) {
     error.value = '';
 
     try {
-        const response = await fetch(url, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'X-XSRF-TOKEN': xsrfToken(),
-            },
-            body: JSON.stringify(body),
-        });
-
-        const data = await response.json();
-
-        if (!response.ok) {
-            error.value = Object.values(data.errors ?? {}).flat().join(' ') || 'Ошибка запроса.';
-            return null;
-        }
-
-        return data;
+        return await requestJson(url, { method: 'POST', body });
     } catch (e) {
-        error.value = 'Ошибка сети.';
+        error.value = e instanceof ApiError
+            ? Object.values(e.errors).flat().join(' ') || e.message
+            : 'Не удалось связаться с сервером.';
         return null;
     } finally {
         processing.value = false;
@@ -146,12 +130,12 @@ async function submitPassword() {
 
             <div v-else-if="step === 4" class="text-center">
                 <p class="mb-3 text-ink">Пароль изменён.</p>
-                <a href="/login" class="font-semibold text-accent-dark hover:underline">Войти</a>
+                <RouterLink to="/login" class="font-semibold text-accent-dark hover:underline">Войти</RouterLink>
             </div>
         </div>
 
         <template #footer>
-            <a href="/login" class="hover:text-ink">Вернуться ко входу</a>
+            <RouterLink to="/login" class="hover:text-ink">Вернуться ко входу</RouterLink>
         </template>
     </AuthLayout>
 </template>

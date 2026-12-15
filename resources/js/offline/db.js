@@ -1,162 +1,174 @@
 import { openDB } from 'idb';
 import escapeRegExp from 'lodash/escapeRegExp';
-import { LATEST_VERSION, migrations } from '@/offline/migrations.js';
+import { accountMigrations, LATEST_VERSION, migrations } from '@/offline/migrations.js';
 
-/**
- * Минимальная длина поискового запроса. По одной букве совпадает почти всё: и перебор получается
- * полный, и список бессмысленный. Живёт здесь, потому что нужна и выборке, и интерфейсу поиска —
- * чтобы подсказка «введите хотя бы столько-то» не разошлась с тем, что на самом деле фильтруется.
- */
 export const SEARCH_MIN_LENGTH = 2;
 
-// Локальное зеркало дней пользователя для офлайн-показа/редактирования /now (см. README, «Offline и
-// PWA»). Хранит и уже синхронизированные дни (dirty: 0), и ещё не отправленные офлайн-правки
-// (dirty: 1) — последние не должна перезатирать ни одна pull-синхронизация, пока не отправлены.
-const DB_NAME = 'lemonade';
-const STORE = 'days';
-// Отметки «эту неделю мы целиком выкачивали с сервера». Без них офлайн невозможно отличить
-// «день пустой» от «день ни разу не загружался»: в store days отсутствующий день выглядит
-// одинаково в обоих случаях. Разница принципиальная — поверх незагруженного дня нельзя давать
-// писать, иначе при синхронизации правка затрёт содержимое, которого пользователь не видел
-// (батч разрешает конфликт по времени правки, см. DayController::batch).
-const WEEKS_STORE = 'weeks';
-// Правила событий, ключ — id с сервера. Раскрывает их в конкретные дни клиент, здесь только
-// хранение (см. resources/js/events.js).
-const EVENTS_STORE = 'events';
+const LEGACY_DATABASE = 'lemonade';
+const ACCOUNT_DATABASE = 'lemonade-accounts';
+const LEGACY_OWNER = 'legacy-owner';
+const connections = new Map();
 
-let dbPromise = null;
-
-/**
- * Прогоняет по порядку все миграции новее текущей версии базы. Схема описана в
- * offline/migrations.js — здесь только исполнение.
- */
-async function migrate(db, oldVersion, tx) {
-    try {
-        for (const migration of migrations) {
-            if (migration.version <= oldVersion) {
-                continue;
+function openDatabase(name, version, steps) {
+    if (!connections.has(name)) {
+        const forgetConnection = () => {
+            if (connections.get(name) === connection) {
+                connections.delete(name);
             }
+        };
+        const connection = openDB(name, version, {
+            async upgrade(db, oldVersion, _, tx) {
+                try {
+                    for (const step of steps) {
+                        if (step.version > oldVersion) {
+                            const result = step.up(db, tx);
+                            if (result !== undefined) {
+                                await result;
+                            }
+                        }
+                    }
+                } catch {
+                    tx.abort();
+                }
+            },
+            blocking() {
+                forgetConnection();
+                connection.then((db) => db.close()).catch(() => {});
+            },
+            terminated: forgetConnection,
+        }).catch((error) => {
+            forgetConnection();
+            throw error;
+        });
 
-            const result = migration.up(db, tx);
-
-            // Ждём только если миграция и правда асинхронная. Транзакция versionchange
-            // закрывается, как только управление возвращается в событийный цикл, и лишний
-            // await на уже готовом значении — ровно тот случай, когда её можно потерять
-            // посреди списка. У миграций, меняющих только схему, up() синхронный.
-            if (result !== undefined) {
-                await result;
-            }
-        }
-    } catch (error) {
-        // Не оставляем схему на полпути: abort откатывает все миграции этого запуска целиком,
-        // и при следующем открытии базы они начнутся заново с той же oldVersion.
-        try {
-            tx.abort();
-        } catch {
-            // Транзакция уже свалилась сама — тогда откат и так произошёл.
-        }
-
-        throw error;
+        connections.set(name, connection);
     }
+
+    return connections.get(name);
 }
 
 function getDb() {
-    if (!dbPromise) {
-        dbPromise = openDB(DB_NAME, LATEST_VERSION, {
-            upgrade: (db, oldVersion, newVersion, tx) => migrate(db, oldVersion, tx),
+    return openDatabase(
+        ACCOUNT_DATABASE, accountMigrations.at(-1).version, accountMigrations
+    );
+}
 
-            // Приложение вполне может быть открыто в нескольких вкладках (а как PWA — ещё и
-            // отдельным окном). Соединение со старой версией схемы блокирует апгрейд во всех
-            // остальных, поэтому по первому требованию отпускаем базу: иначе свежая вкладка
-            // просто зависнет на openDB, пока пользователь не закроет старую.
-            blocking() {
-                const closing = dbPromise;
-                dbPromise = null;
-                closing?.then((db) => db.close()).catch(() => {});
-            },
+function conflictRecord(userId, date, alternate, current) {
+    return {
+        id: JSON.stringify([date, alternate.updatedAt, current.updatedAt, alternate.content]),
+        userId,
+        date,
+        alternate,
+        current,
+        restoredAt: null,
+    };
+}
 
-            // Обратная ситуация — апгрейд ждём мы. Дальше idb сам продолжит, когда другая
-            // вкладка отпустит базу; здесь только не молчим, чтобы такое зависание было видно.
-            blocked() {
-                console.warn('[offline] Обновление схемы IndexedDB ждёт другую вкладку приложения.');
-            },
+/**
+ * Первый подтверждённый аккаунт получает старое хранилище. Снимок копируется
+ * вместе с отметкой о переносе одной транзакцией. Старая база остаётся доступна
+ * предыдущей сборке, а её поздние офлайн-правки можно подобрать при следующем входе.
+ */
+export async function importLegacyDiary(userId, onCopy = () => {}) {
+    const db = await getDb();
+    const oldOwner = await db.get('metadata', LEGACY_OWNER);
 
-            // Браузер закрыл соединение сам (вытеснил вкладку, освободил память) — сбрасываем
-            // кэш промиса, чтобы следующий запрос открыл базу заново, а не переиспользовал труп.
-            terminated() {
-                dbPromise = null;
-            },
-        });
+    if (oldOwner && oldOwner.userId !== userId) {
+        return;
     }
 
-    return dbPromise;
+    const legacy = await openDatabase(LEGACY_DATABASE, LATEST_VERSION, migrations);
+    const snapshot = legacy.transaction(['days', 'weeks', 'events']);
+    const [days, weeks, events] = await Promise.all([
+        oldOwner ? snapshot.objectStore('days').index('by-dirty').getAll(1) : snapshot.objectStore('days').getAll(),
+        oldOwner ? [] : snapshot.objectStore('weeks').getAll(),
+        oldOwner ? [] : snapshot.objectStore('events').getAll(),
+    ]);
+    await snapshot.done;
+
+    const changed = days.filter((day) => (
+        !oldOwner || oldOwner.dirty[day.date] !== day.updatedAt
+    ));
+
+    if (!changed.length && !weeks.length && !events.length) {
+        return;
+    }
+
+    onCopy();
+
+    const tx = db.transaction(['days', 'weeks', 'events', 'metadata', 'conflicts'], 'readwrite');
+    const metadata = tx.objectStore('metadata');
+    const owner = await metadata.get(LEGACY_OWNER);
+
+    if (owner && owner.userId !== userId) {
+        await tx.done;
+        return;
+    }
+
+    const imported = owner?.dirty ?? {};
+    const dayStore = tx.objectStore('days');
+
+    for (const day of changed) {
+        if (owner && (!day.dirty || imported[day.date] === day.updatedAt)) {
+            continue;
+        }
+
+        const current = await dayStore.get([userId, day.date]);
+
+        if (!current || (day.dirty && !current.dirty)) {
+            await dayStore.put({ ...day, userId, legacy: Boolean(day.dirty) });
+        } else if (day.dirty && day.content !== current.content) {
+            await tx.objectStore('conflicts').put(
+                conflictRecord(userId, day.date, day, current)
+            );
+        }
+
+        if (day.dirty) {
+            imported[day.date] = day.updatedAt;
+        }
+    }
+
+    if (!owner) {
+        for (const week of weeks) {
+            const store = tx.objectStore('weeks');
+            if (!await store.get([userId, week.weekStart])) {
+                await store.put({ ...week, userId });
+            }
+        }
+
+        for (const event of events) {
+            const store = tx.objectStore('events');
+            if (!await store.get([userId, event.id])) {
+                await store.put({ ...event, userId });
+            }
+        }
+    }
+
+    await metadata.put({ userId, dirty: imported }, LEGACY_OWNER);
+    await tx.done;
 }
 
-/**
- * @returns {Promise<Array<{date: string, content: string|null, updatedAt: string|null, dirty: number}>>}
- */
-export async function getAllDays() {
+export async function getDaysInRange(userId, from, to) {
     const db = await getDb();
-    return db.getAll(STORE);
+    return db.getAll('days', IDBKeyRange.bound([userId, from], [userId, to]));
 }
 
-/**
- * Дни за отрезок [from, to] включительно — ровно то, что нужно, чтобы показать одну неделю
- * (ключ store'а — дата в формате YYYY-MM-DD, он же лексикографически упорядочен по времени).
- *
- * @returns {Promise<Array<{date: string, content: string|null, updatedAt: string|null, dirty: number}>>}
- */
-export async function getDaysInRange(from, to) {
-    const db = await getDb();
-
-    return db.getAll(STORE, IDBKeyRange.bound(from, to));
-}
-
-/**
- * Поиск по содержимому дней — подстрокой, без учёта регистра.
- *
- * Идёт целиком по локальной копии, и онлайн тоже: серверный поиск не нужен, потому что в
- * IndexedDB и так лежит весь корпус записей пользователя, а не только просмотренные недели —
- * первый sync (без курсора) отдаёт все дни разом, см. DayController::sync. Одно следствие:
- * офлайн поиск работает ровно так же, без отдельной ветки логики.
- *
- * Подстрокой, а не по словам: для русского это заметно полезнее — «маникюр» находит и
- * «маникюра», и «маникюрный», чего словарный поиск без морфологии не умеет.
- *
- * Курсором, а не getAll + фильтр: обход идёт по убыванию ключа (ключ — дата), поэтому свежие дни
- * попадаются первыми и на limit можно остановиться, не вычитывая базу целиком. У пользователя с
- * многолетней историей это и есть основная экономия: типичный запрос («что я писал недавно»)
- * завершается, не дочитав базу до конца.
- *
- * Сравнение — заранее скомпилированной регуляркой, а не content.toLowerCase().includes(): второе
- * выделяет копию всего текста дня на каждой строке, то есть мегабайты мусора за один запрос,
- * причём запрос идёт на каждое нажатие клавиши. Регулярка компилируется один раз и работает по
- * исходной строке.
- *
- * @param {string} query
- * @param {number} limit
- * @returns {Promise<Array<{date: string, content: string|null, updatedAt: string|null, dirty: number}>>}
- */
-export async function searchDays(query, limit = 100) {
+export async function searchDays(userId, query, limit = 100) {
     const needle = query.trim();
 
     if (needle.length < SEARCH_MIN_LENGTH) {
         return [];
     }
 
-    // escapeRegExp обязателен: строку вводит пользователь, и символы вроде «(» или «*» иначе либо
-    // сломали бы выражение, либо — что хуже — сделали бы его неожиданно широким.
     const matcher = new RegExp(escapeRegExp(needle), 'iu');
-
     const db = await getDb();
+    const range = IDBKeyRange.bound([userId, ''], [userId, '\uffff']);
     const found = [];
-    let cursor = await db.transaction(STORE).store.openCursor(null, 'prev');
+    let cursor = await db.transaction('days').store.openCursor(range, 'prev');
 
     while (cursor && found.length < limit) {
-        const day = cursor.value;
-
-        if (day.content && matcher.test(day.content)) {
-            found.push(day);
+        if (cursor.value.content && matcher.test(cursor.value.content)) {
+            found.push(cursor.value);
         }
 
         cursor = await cursor.continue();
@@ -165,137 +177,188 @@ export async function searchDays(query, limit = 100) {
     return found;
 }
 
-/**
- * @returns {Promise<Array<{date: string, content: string|null, updatedAt: string, dirty: number}>>}
- */
-export async function getDirtyDays() {
+export async function getDirtyDays(userId) {
     const db = await getDb();
-    return db.getAllFromIndex(STORE, 'by-dirty', 1);
+    return db.getAllFromIndex('days', 'by-dirty', [userId, 1]);
 }
 
-/**
- * Записывает день локально как уже синхронизированный (пришёл с сервера или подтверждён им).
- * Не перезаписывает день, если у него сейчас есть неотправленная локальная правка (dirty) —
- * иначе pull-синхронизация могла бы стереть ещё не отправленные изменения пользователя.
- */
-export async function putCleanDay(day) {
-    await putCleanDays([day]);
+function cleanDay(userId, day) {
+    return {
+        userId,
+        date: day.date,
+        content: day.content ?? null,
+        updatedAt: day.updatedAt ?? null,
+        dirty: 0,
+    };
 }
 
-/**
- * Всё одной транзакцией — и потому, что это на порядок дешевле семи отдельных при загрузке
- * недели, и потому, что проверка «а не dirty ли он» обязана быть неразрывна с записью: иначе
- * между ними успевает вклиниться автосохранение, и мы затираем правку, которую как раз и
- * договаривались не трогать.
- */
-export async function putCleanDays(days) {
-    if (days.length === 0) {
+export async function putCleanDays(userId, days) {
+    if (!days.length) {
         return;
     }
 
     const db = await getDb();
-    const tx = db.transaction(STORE, 'readwrite');
+    const tx = db.transaction('days', 'readwrite');
 
-    await Promise.all(days.map(async (day) => {
-        const existing = await tx.store.get(day.date);
+    for (const day of days) {
+        const current = await tx.store.get([userId, day.date]);
 
-        if (existing?.dirty) {
-            return;
+        // Сетевая загрузка недели может завершиться после ответа на сохранение.
+        if (current?.dirty || Date.parse(current?.updatedAt) > (Date.parse(day.updatedAt) || 0)) {
+            continue;
         }
 
-        await tx.store.put({
-            date: day.date,
-            content: day.content ?? null,
-            updatedAt: day.updatedAt ?? null,
-            dirty: 0,
-        });
-    }));
-
-    await tx.done;
-}
-
-/**
- * Локальная правка пользователя — сохраняется сразу (оптимистично) и помечается dirty, пока сервер
- * её не подтвердит.
- */
-export async function putDirtyDay(date, content, updatedAt) {
-    const db = await getDb();
-    await db.put(STORE, { date, content, updatedAt, dirty: 1 });
-}
-
-/**
- * Подтверждение сервером конкретной правки (успешный PUT /api/days/{date} или запись из ответа
- * /api/days/batch) — снимает флаг dirty.
- *
- * @param {string} sentUpdatedAt метка времени той самой правки, которую отправляли на сервер.
- *   Пока запрос летел, пользователь мог дописать ещё — putDirtyDay поставил бы при этом новую
- *   метку. Несовпадение означает, что в базе лежит более свежая правка, и снимать с неё dirty
- *   нельзя: она молча пропала бы, так и не уехав на сервер.
- */
-export async function markSynced(date, content, updatedAt, sentUpdatedAt) {
-    const db = await getDb();
-    // Чтение и запись — одной транзакцией: между ними не должно вклиниться сохранение,
-    // которое мы тогда бы и затёрли.
-    const tx = db.transaction(STORE, 'readwrite');
-    const existing = await tx.store.get(date);
-
-    if (!existing || !existing.dirty || existing.updatedAt === sentUpdatedAt) {
-        await tx.store.put({ date, content, updatedAt, dirty: 0 });
+        await tx.store.put(cleanDay(userId, day));
     }
 
     await tx.done;
 }
 
-/**
- * Неделя целиком получена с сервера — значит, отсутствие дня в store'е days теперь однозначно
- * означает «день пустой», а не «не загружали». См. комментарий у WEEKS_STORE.
- *
- * @param {string} weekStart понедельник недели, 'YYYY-MM-DD'
- */
-export async function markWeekCached(weekStart) {
-    const db = await getDb();
-    await db.put(WEEKS_STORE, { weekStart, fetchedAt: new Date().toISOString() });
+function dirtyDay(userId, date, content, updatedAt, current) {
+    return {
+        userId, date, content, updatedAt, dirty: 1,
+        baseContent: current?.dirty ? current.baseContent : current?.content ?? null,
+        legacy: Boolean(current?.legacy),
+    };
 }
 
-/**
- * @param {string} weekStart понедельник недели, 'YYYY-MM-DD'
- * @returns {Promise<boolean>}
- */
-/**
- * Локальное зеркало событий. Их десятки, не тысячи, поэтому читаем целиком — сетка недели
- * раскрывает правила в дни сама (см. resources/js/events.js).
- *
- * @returns {Promise<Array<object>>}
- */
-export async function getEvents() {
+export async function putDirtyDay(userId, date, content, updatedAt) {
     const db = await getDb();
+    const tx = db.transaction('days', 'readwrite');
+    const current = await tx.store.get([userId, date]);
 
-    return db.getAll(EVENTS_STORE);
+    await tx.store.put(dirtyDay(userId, date, content, updatedAt, current));
+    await tx.done;
 }
 
-/**
- * Применяет порцию правил с сервера. Удалённые не записываются, а вычищаются: sync отдаёт их
- * именно для этого — иначе событие, убранное на одном устройстве, жило бы на втором вечно.
- *
- * @param {Array<object>} events
- */
-export async function putEvents(events) {
-    if (events.length === 0) {
+export async function applySyncResult(userId, sent, { applied, skipped }) {
+    const db = await getDb();
+    const tx = db.transaction(['days', 'conflicts'], 'readwrite');
+    const days = tx.objectStore('days');
+    const conflicts = tx.objectStore('conflicts');
+    const sentByDate = new Map(sent.map((day) => [day.date, day]));
+
+    const recordConflict = async (date, alternate, current) => {
+        if (alternate.content !== current.content) {
+            const record = conflictRecord(userId, date, alternate, current);
+            if (!await conflicts.get([userId, record.id])) {
+                await conflicts.put(record);
+            }
+        }
+    };
+
+    for (const [saved, changed] of [[true, applied], [false, skipped]]) {
+        for (const day of changed) {
+            const submitted = sentByDate.get(day.date);
+            if (!submitted) {
+                continue;
+            }
+
+            const server = { ...day, content: saved ? submitted.content : day.content };
+            const current = await days.get([userId, day.date]);
+
+            if (!saved) {
+                await recordConflict(day.date, submitted, server);
+            }
+
+            if (current?.dirty
+                && current.updatedAt === submitted.updatedAt
+                && current.content === submitted.content) {
+                await days.put(cleanDay(userId, server));
+            } else if (saved && current?.dirty && current.baseContent === submitted.baseContent) {
+                // Следующая правка была набрана во время отправки предыдущей.
+                await days.put({ ...current, baseContent: submitted.content });
+            }
+        }
+    }
+
+    await tx.done;
+}
+
+export async function getConflicts(userId) {
+    const db = await getDb();
+    const records = await db.getAllFromIndex('conflicts', 'by-user', userId);
+    return records.filter((record) => !record.restoredAt);
+}
+
+export async function restoreConflict(userId, id) {
+    const db = await getDb();
+    const tx = db.transaction(['days', 'conflicts'], 'readwrite');
+    const conflicts = tx.objectStore('conflicts');
+    const record = await conflicts.get([userId, id]);
+
+    if (!record || record.restoredAt) {
+        await tx.done;
+        return;
+    }
+
+    const days = tx.objectStore('days');
+    const current = await days.get([userId, record.date]);
+    const serverTime = Date.parse(current?.updatedAt) || 0;
+    const updatedAt = new Date(Math.max(Date.now(), serverTime + 1)).toISOString();
+
+    // Если день редактировался после конфликта, оставляем и этот текст
+    // доступным для восстановления перед записью выбранной версии.
+    if (current && current.content !== record.alternate.content
+        && current.content !== record.current.content) {
+        await conflicts.put(conflictRecord(userId, record.date, current, {
+            ...record.alternate, updatedAt,
+        }));
+    }
+
+    await days.put(dirtyDay(userId, record.date, record.alternate.content, updatedAt, current));
+    await conflicts.put({ ...record, restoredAt: updatedAt });
+    await tx.done;
+}
+
+export async function markWeekCached(userId, weekStart) {
+    const db = await getDb();
+    await db.put('weeks', { userId, weekStart });
+}
+
+export async function isWeekCached(userId, weekStart) {
+    const db = await getDb();
+    return (await db.get('weeks', [userId, weekStart])) !== undefined;
+}
+
+export async function getEvents(userId) {
+    const db = await getDb();
+    return db.getAllFromIndex('events', 'by-user', userId);
+}
+
+export async function putEvents(userId, events) {
+    if (!events.length) {
         return;
     }
 
     const db = await getDb();
-    const tx = db.transaction(EVENTS_STORE, 'readwrite');
+    const tx = db.transaction('events', 'readwrite');
 
-    await Promise.all(events.map((event) => (
-        event.deleted ? tx.store.delete(event.id) : tx.store.put(event)
-    )));
+    for (const event of events) {
+        if (event.deleted) {
+            await tx.store.delete([userId, event.id]);
+        } else {
+            await tx.store.put({ ...event, userId });
+        }
+    }
 
     await tx.done;
 }
 
-export async function isWeekCached(weekStart) {
+export async function getSyncCursor(userId, collection) {
     const db = await getDb();
+    return db.get('metadata', [userId, collection]);
+}
 
-    return (await db.get(WEEKS_STORE, weekStart)) !== undefined;
+export async function setSyncCursor(userId, collection, serverTime) {
+    const db = await getDb();
+    const tx = db.transaction('metadata', 'readwrite');
+    const key = [userId, collection];
+    const previous = await tx.store.get(key);
+
+    if (!previous || Date.parse(serverTime) > Date.parse(previous)) {
+        await tx.store.put(serverTime, key);
+    }
+
+    await tx.done;
 }

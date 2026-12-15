@@ -14,6 +14,9 @@ import RichText from '@/Components/RichText.vue';
  * searchDays в offline/db.js). Поэтому офлайн работает ровно так же, без отдельной ветки.
  */
 
+const props = defineProps({
+    accountId: { type: Number, required: true },
+});
 const emit = defineEmits(['pick', 'close']);
 
 const query = ref('');
@@ -32,7 +35,7 @@ let runToken = 0;
 
 const run = debounce(async (value) => {
     const token = ++runToken;
-    const found = await searchDays(value);
+    const found = await searchDays(props.accountId, value);
 
     if (token !== runToken) {
         return;

@@ -1,43 +1,3 @@
-FROM php:8.4-fpm-alpine AS base
-
-RUN apk add --no-cache \
-    bash \
-    curl \
-    git \
-    unzip \
-    tzdata \
-    shadow \
-    gettext \
-    dos2unix \
-    libpng \
-    libjpeg-turbo \
-    freetype \
-    oniguruma \
-    libzip \
-    icu-libs \
-    imagemagick
-
-RUN apk add --no-cache --virtual .build-deps \
-    $PHPIZE_DEPS \
-    libpng-dev \
-    libjpeg-turbo-dev \
-    freetype-dev \
-    oniguruma-dev \
-    libzip-dev \
-    icu-dev \
-    imagemagick-dev \
-    && pecl install redis imagick \
-    && docker-php-ext-enable redis imagick \
-    && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install pdo pdo_mysql mbstring zip gd intl pcntl \
-    && apk del .build-deps \
-    && rm -rf /tmp/peer /tmp/pecl
-
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
-
-RUN addgroup -g 1000 www \
-    && adduser -u 1000 -G www -s /bin/sh -D www
-
 FROM vovikko/alpine-php-fpm:8.4 AS vendor
 
 WORKDIR /tmp
@@ -50,13 +10,14 @@ RUN composer install \
     --optimize-autoloader \
     --ignore-platform-reqs
 
-FROM node:24-alpine AS node
+FROM node:24-alpine AS frontend-build
 
 WORKDIR /app
-COPY . .
+COPY package.json package-lock.json ./
+RUN npm ci
 
-RUN npm install \
-    && npm run build
+COPY . .
+RUN npm run build
 
 FROM vovikko/alpine-php-fpm:8.4 AS app
 
@@ -68,19 +29,24 @@ COPY . .
 RUN dos2unix ./scripts/entrypoint.sh \
     && chmod +x ./scripts/entrypoint.sh
 
-COPY --from=vendor ./tmp/vendor vendor
+COPY --from=vendor /tmp/vendor /app/vendor
 
 FROM app AS dev
 
-WORKDIR /app
-COPY --from=app /app .
-
 ENTRYPOINT ["./scripts/entrypoint.sh"]
+CMD ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8000"]
 
 FROM app AS prod
 
-WORKDIR /app
-COPY --from=app /app .
-COPY --from=node /app/public/build ./public/build
+RUN printf '[www]\nuser = www\ngroup = www\nlisten = 9000\nclear_env = no\n' \
+    > /usr/local/etc/php-fpm.d/zz-lemonade.conf
 
 ENTRYPOINT ["./scripts/entrypoint.sh"]
+CMD ["php-fpm", "-F"]
+
+FROM caddy:2-alpine AS web
+
+COPY Caddyfile /etc/caddy/Caddyfile
+COPY --from=frontend-build /app/public/build /srv/frontend/build
+COPY --from=frontend-build /app/public/favicon /srv/frontend/favicon
+COPY --from=app /app/public/index.php /srv/backend/index.php

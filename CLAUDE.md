@@ -36,13 +36,9 @@ paper school diary, built around a "week on one page" concept. See `README.md` (
   secret-question password reset drops **all** of them.
 - **API docs**: `dedoc/scramble` ^0.13 generates an OpenAPI document from route/validation introspection, served at
   `/docs/api` (config: `config/scramble.php`, access restricted by `RestrictedDocsAccess` middleware).
-- **Frontend**: `inertiajs/inertia-laravel` ^3.3 + Vue 3 (server-driven SPA, no separate `web/` app). Pages live in
-  `resources/js/Pages/*.vue`, rendered via `Inertia::render(...)` from controllers. Build tooling is wired up:
-  `resources/js/app.js` bootstraps `createInertiaApp` (page resolution via `import.meta.glob('./Pages/**/*.vue')`),
-  `vite.config.js` registers `laravel-vite-plugin` + `@vitejs/plugin-vue` and `@` → `resources/js` / `@css` →
-  `resources/css` aliases (both mirrored in `jsconfig.json` for editor IntelliSense), and `package.json` has
-  `dev`/`build` npm scripts (`"type": "module"` set since all frontend tooling here is ESM-only). `npm run
-  build`/`npm run dev` both work.
+- **Frontend** — Vue 3 and Vue Router. `resources/js/router.js` owns screen routing and
+  access redirects. Vite builds the root `index.html` into `public/build/`. JSON requests share
+  the client in `resources/js/api.js`. The `@` and `@css` aliases are mirrored in `jsconfig.json`.
 - **Day editor**: Tiptap 3 (`@tiptap/vue-3`, `@tiptap/starter-kit`, `@tiptap/extension-list`, `@tiptap/pm`) inside
   a modal (`Components/DayModal.vue` → `Components/DayEditor.vue`), replacing the old inline `<textarea>`.
   `days.content` **stays markdown**; conversion both ways lives in `resources/js/markdown.js`, hand-written
@@ -62,9 +58,7 @@ paper school diary, built around a "week on one page" concept. See `README.md` (
 - **Search** (`Components/DaySearch.vue` + `searchDays` in `offline/db.js`) runs **entirely against IndexedDB**,
   online included — there is no server endpoint and none is needed, because the first `sync` (no cursor) returns
   *every* day the user has, so the local copy is the full corpus, not just visited weeks. Offline support falls
-  out of that for free. It also **cannot be its own route**: the service worker only caches `/now`, so `/search`
-  would not open offline — hence an overlay inside `/now`, with the trigger in the page's `#bottom-bar` slot
-  rather than in `AppLayout` (there is nothing to search on `/me`). Two implementation constraints worth keeping:
+  out of that for free. Search remains an overlay in `/now`, triggered from its `#bottom-bar` slot. Two implementation constraints worth keeping:
   the scan walks a cursor newest-first and stops at the limit, and matching uses a pre-compiled `RegExp` rather
   than `content.toLowerCase().includes()` — the latter allocates a copy of every day's text on every keystroke.
   Storage is *not* a concern people should "fix": the corpus predates search and is a few MB per decade.
@@ -107,53 +101,17 @@ paper school diary, built around a "week on one page" concept. See `README.md` (
   the "тетрадный" design tokens (`@theme`: paper/ink/accent colors, `Caveat`/`Nunito` fonts) plus `.ruled-paper`/
   `.ruled-margin` helper classes used by the day-grid on `/now`. `sass` is still a listed devDependency but nothing
   in the tree uses it anymore — keep it only if you're intentionally planning non-Tailwind-entry `.scss` files.
-- **PWA**: `vite-plugin-pwa` (`devDependencies`) is registered in `vite.config.js`, wired for Laravel's lack of a
-  Vite-processed HTML entry: `injectRegister: false` (auto-injection has nowhere to attach — Vite only ever sees
-  `resources/js/app.js` via `@vite()`, never `resources/views/app.blade.php`), manual registration instead via
-  `import { registerSW } from 'virtual:pwa-register'` in `app.js`, and a hand-written `<link rel="manifest"
-  href="/manifest.webmanifest">` + `<meta name="theme-color">` in `app.blade.php` (`manifest.webmanifest` is the
-  plugin's default output filename — don't rename one side without the other). **`devOptions.enabled` is `false`
-  and must stay that way**: the dev service worker is served by the Vite dev server at `/dev-sw.js?dev-sw`, but the
-  page comes from Laravel on a different port, and `serviceWorker.register()` resolves relative to the *page*
-  origin — so the request lands on Laravel and 404s. It can't be pointed at the Vite port either, since a service
-  worker script must be same-origin as its page. Consequently **there is no PWA under `npm run dev` at all**:
-  `registerSW` is guarded by `import.meta.env.PROD` in `app.js`, and the `<link rel="manifest">` is wrapped in
-  `@unless (Vite::isRunningHot())` (nothing exists in `public/build` while the dev server is running, so it would
-  404 the same way). Test PWA behaviour against `npm run build`. Manifest content (name/description/
-  theme_color/start_url `/now`/categories) is filled in for the project; `theme_color`/`background_color` are
-  explicitly placeholder lemon-yellow pending real design.
-  **Icons**: `public/favicon/` holds an app-icon export (easyappicon) — Android `mipmap-*` density buckets plus an
-  iOS `AppIcon.appiconset`. Nothing in it is a web icon set (no `.ico`, no 32×32, no SVG), so the manifest and
-  `app.blade.php` reference files from it by their known sizes rather than new copies: 192×192 =
-  `android/mipmap-xxxhdpi/lemonade.png`, 512×512 = `android/ic_launcher-web.png`, `purpose: maskable` =
-  `android/playstore-icon.png` (the only asset that's opaque edge-to-edge — `ic_launcher-web.png` has transparent
-  rounded corners a square mask would expose), apple-touch-icon = `ios/AppIcon.appiconset/Icon-App-60x60@3x.png`.
-  Manifest `src` paths must stay absolute (the manifest is emitted to `public/build/`, so relative paths would
-  resolve against `/build/`). The Android XML/`Contents.json` files in the export are dead weight for the web but
-  kept so the set stays a re-importable whole.
-- **Offline sync for `/now`** (only page that's offline-capable — everything else needs the server, see Product spec
-  below): `vite.config.js`'s `VitePWA({ workbox: { runtimeCaching: [...] } })` caches navigations to `/now`
-  specifically (`NetworkFirst`, 3s timeout) — not app-shell-wide `navigateFallback`, since Workbox's fallback
-  mechanism expects a precached static file and there isn't one (every Laravel route is server-rendered per
-  request); this only makes reload/reopen of `/now` work offline, not in-app Inertia navigation *to* `/now` from
-  elsewhere while offline. `matchOptions: { ignoreSearch: true }` on that entry is what lets a reload of
-  `/now?date=…` find the cached `/now` at all — those query strings are produced by client-side `history.pushState`
-  and were never fetched, so they're not cache keys; the consequence is the cache may hand back a *different*
-  week's HTML, which `Now.vue` is written to tolerate (see below).
-  `resources/js/offline/db.js` (`idb` wrapper: a `days` store keyed by `date` with a `dirty` field + index for
-  unsynced local edits, plus a `weeks` store of "this week was fetched whole" markers) is the actual source of
-  truth for what `/now` displays when offline. **The schema is not defined in `db.js`** — it lives as an ordered,
-  append-only migration list in `resources/js/offline/migrations.js` (one entry per version, starting at 1; the DB
-  version is derived from the last entry, never written by hand, and a load-time check rejects a list whose
-  versions aren't contiguous). Adding a store or index means appending a migration, never editing a released one
-  or touching `DB_VERSION`. Store/field names inside a migration are written as literals on purpose, so renaming a
-  constant in `db.js` can't retroactively change what an old migration meant. `db.js` also handles the
-  multi-tab cases `idb` leaves to the caller (`blocking` closes this tab's connection so another tab's upgrade
-  isn't stuck, `terminated` drops the cached promise). The `weeks` store exists because `days` alone
-  can't distinguish "day is empty" from "day was never downloaded" — and letting the user type over a day they
-  never saw would silently destroy it on the next sync (`DayController::batch` resolves by edit time, not
-  content). An unmarked week renders as "нет данных" and is read-only — but a week whose server fetch is still
-  in flight counts as loaded optimistically, otherwise every forward navigation online would flash that state.
+- **PWA** — Caddy serves the static shell and the root `/sw.js`. Workbox precaches the shell
+  and bundled resources, including fonts. API and documentation URLs bypass navigation fallback.
+  The manifest starts at `/now` with scope `/`. Check PWA behavior with the production build.
+  The update dialog waits for open editors to close. A prepared worker can activate after all
+  windows close. Normal startups use the cached shell immediately and check for releases in the background.
+- **Offline storage** — `offline/db.js` keeps the original `lemonade` database. After a confirmed
+  login it copies legacy data into `lemonade-accounts`, keyed by `users.id`. Logout leaves the data
+  and pending writes on disk. Both migration lists are append-only in `offline/migrations.js`.
+  The migration claims the legacy data once, in the same transaction as the copy.
+  The cached-week marker determines whether a week can be edited offline. A genuinely divergent
+  edit leaves the server text active and stores the local text for recovery.
 - **The owner tests on iOS as an installed PWA** (added to the Home Screen), not as a page in Safari. Assume
   that environment when reasoning about a bug report or proposing a fix, and say which environment you mean if
   it matters. Consequences worth holding onto:
@@ -178,23 +136,11 @@ paper school diary, built around a "week on one page" concept. See `README.md` (
   `min-h-dvh` rather than `min-h-screen` in `AuthLayout`, since `100vh` on iOS excludes the address bar and makes
   a page that fits scroll anyway. What this does **not** address: tapping a day cell opens the keyboard and Safari
   scrolls the visual viewport to reveal the caret; that needs a different fix if it ever becomes a problem.
-- **Client-side week switching**: `Pages/Now.vue` changes weeks in place — no server round-trip, so it works
-  offline. `resources/js/week.js` is a deliberate line-for-line port of `App\Support\WeekCalculator` (week bounds,
-  ISO weekday, and the spec's "week belongs to the month holding most of its days" numbering), built on dayjs;
-  **these two implementations must not drift**, and nothing enforces that, so change them together. Its functions
-  take and return dayjs objects or `'YYYY-MM-DD'` strings, never `Date`. `Now.vue`'s `onMounted`
-  derives the wanted week from `?date=` (or today in the user's timezone) and only trusts its Inertia props when
-  they describe that same week — otherwise it rebuilds from IndexedDB, which is what makes a stale/foreign
-  service-worker page harmless. Timezone comes from the `auth.user.timezone` shared prop
-  (`HandleInertiaRequests`), because "today" can't be computed server-side for a week the server never rendered. `resources/js/offline/sync.js` pushes dirty days to `POST /api/days/batch` then pulls
-  `GET /api/days/sync?since=<cursor>` (cursor = server's own clock from the last sync, in `localStorage`, to avoid
-  client clock drift) — wired to run on app boot and on the `online` event in `app.js`.
-  `App\Http\Controllers\Api\DayController::batch()` resolves conflicts last-write-wins by the *client's claimed
-  edit timestamp*, not receipt time (a slow-to-arrive offline edit must not beat a genuinely newer edit from
-  another device) — and forces `$day->timestamps = false` before manually setting `updated_at` to that timestamp,
-  since Eloquent's auto-touch would otherwise stamp it with server-receipt time instead. Day editing on `/now` is
-  currently a bare `<textarea>` per day (autosave on blur) — proves the save/offline-queue mechanism, not the
-  planned modal WYSIWYG editor from the product spec.
+- **Client-side week switching** — `Pages/Now.vue` uses the Vue Router date query and builds
+  the week from the profile timezone. Keep `resources/js/week.js` and `App\Support\WeekCalculator`
+  in sync. The page reads the account cache first and then fetches `/api/weeks/{date}`. The editor
+  persists each edit to IndexedDB and debounces network sync. The sync module pushes dirty rows
+  before pulling days and events, using cursors scoped to the same account.
 - **Database**: MariaDB (`config/database.php` default connection is `mariadb`, not Laravel's stock `sqlite`).
 - **Cache/Queue/Sessions**: Redis for cache and queue (`config/cache.php`, `config/queue.php` both default to
   `redis`); sessions default to Laravel's stock `database` driver (`config/session.php`) — this currently requires
@@ -232,25 +178,16 @@ implementing schedule/day or auth features. Highlights, so context isn't lost if
 - **Responsive**: must be comfortable on desktop/tablet/phone, not just non-broken. Week-swipe gets a button
   fallback (prev/next), hidden below a 768px viewport-width breakpoint (phone — swipe is the only nav there),
   shown at ≥768px (tablet/desktop) — breakpoint is by width, not `pointer: coarse/fine`, since tablets are touch too.
-- **Offline / PWA**: this WAS out of scope, the project owner reversed that decision — now required, and built (see
-  "Stack" above for the concrete mechanism: `vite-plugin-pwa` + IndexedDB via `idb` + `DayController::sync`/`batch`).
-  Installable (`manifest.json`, `display: standalone`); only `/now` is offline-capable — last-loaded week/days stay
-  viewable and editable without a connection, unsynced edits queue locally and auto-push on reconnect. Conflict
-  resolution is **last-write-wins by edit timestamp**, no manual-merge UI. Mirrors the old Node API's
-  `/schedule/sync?since=` + `/schedule/batch` pattern, see "Prior architecture" below. Still needed: icon files
-  (see "Stack"), and the real modal WYSIWYG day editor (`/now` currently just autosaves a plain `<textarea>`).
-- Explicitly **out of scope for MVP**: multi-user sharing, reminders/notifications, day version history (only
-  current state is stored), markdown beyond basic (lists/emphasis — no tables etc.), manual conflict-resolution UI
-  (conflicts auto-resolve, see Offline/PWA above).
+- **Offline / PWA** — the installed app opens from the precached shell. Downloaded diary weeks
+  can be edited offline and pending edits sync after reconnect. Search uses the local diary.
+- **Out of scope for MVP** — multi-user sharing, notification delivery, full day history, and
+  Markdown beyond the formats supported by the editor.
 
 ## Current state / gaps to be aware of
 
-- **Routes**: `routes/web.php` — `/` (`HomeController`), `/sw.js` (serves the built service worker from the root,
-  see PWA above), guest-only `/register`, `/login`, `/forgot-password`, and auth-only `/logout`, `/now`, `/me`.
-  `routes/api.php` — the three password-recovery steps (guest, AJAX from `/forgot-password`) plus, behind
-  `auth:sanctum`, `/weeks/{date}`, `/days/sync`, `/days/batch`, `/days/{date}` (GET/PUT). The API is AJAX over the
-  session for this app's own frontend, not a public API — `EnsureFrontendRequestsAreStateful` is prepended in
-  `bootstrap/app.php` for exactly that.
+- **Routes** — Vue Router owns pages and redirects. Laravel exposes JSON endpoints in
+  `routes/api.php`, including session, profile, days, and events. The SPA initializes
+  Sanctum CSRF via `/api/sanctum/csrf-cookie`. Scramble remains under `/docs`.
 - **No test tooling**: `composer.json` has no `require-dev` section — no PHPUnit/Pest, no `tests/` directory, no
   `phpunit.xml`. There is currently no test or lint command to run.
 - **Migrations**: `personal_access_tokens` (Sanctum), `sessions`, `users`, `days`, `add_remember_token_to_users`
@@ -267,10 +204,8 @@ implementing schedule/day or auth features. Highlights, so context isn't lost if
   a valid cookie leaves one unreachable row behind until it expires, which is harmless and not worth code.
   The table carries `user_agent`/`last_used_at` specifically so a "my devices / sign out everywhere" screen can
   be built later — nothing renders them yet.
-- **Vue pages are styled** (Tailwind, the "тетрадный" tokens from `app.css`), including the auth pages and the
-  `/now` week grid with its page-flip animation. What is still a placeholder is the *day editor*: a plain
-  `<textarea>` per cell, not the modal WYSIWYG from the spec. See `CHECKLIST.md` for the manual test checklist
-  covering the auth + profile-edit flows.
+- **Vue pages** use Tailwind with the notebook tokens in `app.css`. The day editor is the Tiptap
+  modal. See `CHECKLIST.md` for auth, account isolation, and PWA upgrade checks.
 
 ## Config file convention (established, keep following it)
 
@@ -281,19 +216,13 @@ rather than the framework's stock all-English comments or a fully-Russian header
 
 ## Docker / running the app
 
-- `Dockerfile` is a 3-stage build: `base` (PHP 8.4-FPM Alpine + extensions: redis, imagick, gd, intl, pdo_mysql,
-  etc. — published separately to Docker Hub as `vovikko/alpine-php-fpm`, see `README.md`'s "Сборка" section for the
-  build/push commands) → `vendor` (runs `composer install` against `vovikko/alpine-php-fpm`) → final stage that
-  copies the app and `vendor/` from the `vendor` stage.
-- `compose.yml` defines `app` (PHP/Laravel), `mariadb`, and `redis` services. `mariadb` and `redis` have
-  healthchecks, and `app` depends on both via `condition: service_healthy` — this matters because
-  `scripts/entrypoint.sh` runs `php artisan migrate` immediately on container start, before serving; without the
-  healthcheck gate this races against MariaDB/Redis still initializing.
-- `scripts/entrypoint.sh` on every container start: fixes storage/bootstrap-cache permissions, runs
-  `composer dump-autoload`, `php artisan migrate`, clears cache/route caches, then starts `queue:work` and
-  `schedule:work` in the background before `php artisan serve --host=0.0.0.0 --port=8000` in the foreground.
-- No `.env` values are baked into the image; `DB_*`/`REDIS_*` are injected via `compose.yml`'s `environment:` block
-  (with `APP_NAME`-based defaults), and `docker compose up --build` is the expected way to run the whole stack.
+The Dockerfile builds its PHP stages from `php:8.4-fpm-alpine` with the project extensions.
+The production Compose file starts PHP-FPM, MariaDB, Redis, and the `limonade-app` Caddy container.
+Caddy serves the Vue build and forwards API and docs requests to PHP-FPM. The external Caddy
+handles the public domain and TLS and forwards traffic to port 8000.
+
+For development, Compose starts the HTTP API on port 8000. `npm run dev` starts Vite for Vue
+with a same-origin proxy to the API. The entrypoint still runs migrations, queue, and scheduler.
 
 ## Prior architecture (Node/Koa, for product-parity reference only)
 

@@ -8,10 +8,10 @@ use App\Support\WeekCalculator;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /**
- * AJAX поверх сессии для уже авторизованного Inertia-приложения (см. README) — не отдельный
- * публичный API.
+ * API дневника для авторизованного пользователя.
  */
 class DayController extends Controller
 {
@@ -120,46 +120,58 @@ class DayController extends Controller
             'days.*.date' => ['required', 'date_format:Y-m-d'],
             'days.*.content' => ['nullable', 'string'],
             'days.*.updatedAt' => ['required', 'date'],
+            'days.*.baseContent' => ['nullable', 'string'],
+            'days.*.preserveConflict' => ['sometimes', 'boolean'],
         ]);
 
-        $applied = [];
-        $skipped = [];
+        $result = DB::transaction(function () use ($request, $validated) {
+            $applied = [];
+            $skipped = [];
 
-        foreach ($validated['days'] as $entry) {
-            $clientUpdatedAt = CarbonImmutable::parse($entry['updatedAt']);
+            foreach ($validated['days'] as $entry) {
+                $clientUpdatedAt = CarbonImmutable::parse($entry['updatedAt']);
+                $content = $entry['content'] ?? null;
 
-            /** @var Day $day */
-            $day = $request->user()->days()->firstOrNew(['date' => $entry['date']]);
+                /** @var Day $day */
+                $day = $request->user()->days()->lockForUpdate()->firstOrNew([
+                    'date' => $entry['date'],
+                ]);
 
-            if ($day->exists && $day->updated_at?->greaterThan($clientUpdatedAt)) {
-                // Сервер побеждает — сразу отдаём клиенту актуальные данные, чтобы он мог заменить
-                // ими свою (проигравшую) офлайн-правку, а не держать её вечно помеченной dirty.
-                $skipped[] = [
+                $previous = $day->exists ? [
                     'date' => $day->date->toDateString(),
                     'content' => $day->content,
                     'updatedAt' => $day->updated_at->toIso8601String(),
+                ] : null;
+
+                $conflict = $previous !== null && $previous['content'] !== $content
+                    && (($entry['preserveConflict'] ?? false)
+                        || (array_key_exists('baseContent', $entry)
+                            && $entry['baseContent'] !== $previous['content']));
+
+                if ($previous !== null
+                    && ($conflict || $day->updated_at->greaterThan($clientUpdatedAt))) {
+                    // Оставляем серверный текст на месте до явного восстановления.
+                    // Если ответ оборвётся, обе версии переживут повтор запроса.
+                    $skipped[] = $previous;
+                    continue;
+                }
+
+                $day->content = $content;
+                $day->created_at ??= $clientUpdatedAt;
+                // updated_at отражает время правки, в том числе при отправке из офлайна.
+                $day->timestamps = false;
+                $day->updated_at = $clientUpdatedAt;
+                $day->save();
+
+                $applied[] = [
+                    'date' => $day->date->toDateString(),
+                    'updatedAt' => $day->updated_at->toIso8601String(),
                 ];
-                continue;
             }
 
-            $day->content = $entry['content'] ?? null;
-            $day->created_at ??= $clientUpdatedAt;
-            // Отключаем автообновление updated_at текущим временем: значение должно остаться
-            // временем самой правки, а не временем синхронизации — иначе следующее сравнение
-            // last-write-wins будет сверяться не с тем моментом.
-            $day->timestamps = false;
-            $day->updated_at = $clientUpdatedAt;
-            $day->save();
+            return ['applied' => $applied, 'skipped' => $skipped];
+        }, 3);
 
-            $applied[] = [
-                'date' => $day->date->toDateString(),
-                'updatedAt' => $day->updated_at->toIso8601String(),
-            ];
-        }
-
-        return response()->json([
-            'applied' => $applied,
-            'skipped' => $skipped,
-        ]);
+        return response()->json($result);
     }
 }

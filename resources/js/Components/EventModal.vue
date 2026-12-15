@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { xsrfToken } from '@/csrf.js';
+import { ApiError, requestJson } from '@/api.js';
 import { EVENT_COLORS, eventColorClass } from '@/events.js';
 import { putEvents } from '@/offline/db.js';
 import { useKeyboardInset } from '@/composables/useKeyboardInset.js';
@@ -16,6 +16,7 @@ import { useKeyboardInset } from '@/composables/useKeyboardInset.js';
  */
 
 const props = defineProps({
+    accountId: { type: Number, required: true },
     /** Событие для правки либо null — тогда создаём новое. */
     event: { type: Object, default: null },
     /** Дата по умолчанию для нового события — сегодняшняя, 'YYYY-MM-DD'. */
@@ -139,7 +140,7 @@ async function submit() {
 
         // Кладём в локальную копию сразу, не дожидаясь следующей синхронизации: иначе только что
         // созданное событие не появилось бы в сетке до перезагрузки.
-        await putEvents([saved]);
+        await putEvents(props.accountId, [saved]);
         emit('saved');
     } catch (e) {
         error.value = e.message;
@@ -156,7 +157,7 @@ async function remove() {
         const deleted = await request(`/api/events/${props.event.id}`, 'DELETE');
 
         // Ответ приходит с признаком deleted — putEvents по нему вычистит строку.
-        await putEvents([deleted]);
+        await putEvents(props.accountId, [deleted]);
         emit('saved');
     } catch (e) {
         error.value = e.message;
@@ -166,29 +167,25 @@ async function remove() {
 }
 
 async function request(url, method, body) {
-    const response = await fetch(url, {
-        method,
-        credentials: 'same-origin',
-        headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            'X-XSRF-TOKEN': xsrfToken(),
-        },
-        body: body ? JSON.stringify(body) : undefined,
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-        throw new Error(Object.values(data.errors ?? {}).flat().join(' ') || 'Не удалось сохранить.');
+    try {
+        return await requestJson(url, { method, body, accountId: props.accountId });
+    } catch (error) {
+        if (error instanceof ApiError && Object.keys(error.errors).length) {
+            throw new Error(Object.values(error.errors).flat().join(' '));
+        }
+        throw error;
     }
+}
 
-    return data;
+function requestClose() {
+    if (!saving.value) {
+        emit('close');
+    }
 }
 
 function onKeydown(event) {
     if (event.key === 'Escape') {
-        emit('close');
+        requestClose();
     }
 }
 
@@ -221,7 +218,7 @@ onUnmounted(() => {
             aria-modal="true"
             :aria-label="event ? 'Изменить событие' : 'Новое событие'"
             :style="{ paddingTop: `${offsetTop}px`, paddingBottom: `${inset}px` }"
-            @click.self="emit('close')"
+            @click.self="requestClose"
         >
             <div class="flex h-full w-full flex-col bg-paper shadow-xl sm:h-auto sm:max-h-[85dvh] sm:max-w-lg sm:rounded-xl sm:ring-1 sm:ring-paper-line/70">
                 <header class="flex shrink-0 items-center justify-between border-b border-paper-line/50 px-4 py-2">
@@ -241,7 +238,7 @@ onUnmounted(() => {
                         type="button"
                         aria-label="Закрыть"
                         class="flex h-11 w-11 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-today hover:text-ink"
-                        @click="emit('close')"
+                        @click="requestClose"
                     >
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" class="h-5 w-5">
                             <path d="M6 6l12 12M18 6L6 18" />

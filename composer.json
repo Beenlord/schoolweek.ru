@@ -5,8 +5,7 @@
 		"php": "^8.4",
     "laravel/framework": "^13.0",
     "laravel/sanctum": "^4.0",
-    "dedoc/scramble": "^0.13.43",
-    "inertiajs/inertia-laravel": "^3.3"
+    "dedoc/scramble": "^0.13.43"
   },
 	"autoload": {
     "files": [

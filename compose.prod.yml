@@ -9,15 +9,17 @@ services:
     volumes:
       - ./.env:/app/.env
       - storage_data:/app/storage
-      - vendor_data:/app/vendor
     environment:
       REDIS_HOST: ${REDIS_HOST:-redis}
       DB_HOST: ${DB_HOST:-mariadb}
       DB_DATABASE: ${DB_DATABASE:-${APP_NAME}}
       DB_USERNAME: ${DB_USERNAME:-${APP_NAME}}
       DB_PASSWORD: ${DB_PASSWORD:-${APP_NAME}}
-    ports:
-      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     networks:
       - default
     depends_on:
@@ -26,6 +28,17 @@ services:
       redis:
         condition: service_healthy
     container_name: "${APP_NAME}_0_APP"
+
+  limonade-app:
+    build:
+      context: .
+      target: web
+    container_name: limonade-app
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - default
 
   mariadb:
     image: mariadb:11.1
@@ -65,6 +78,5 @@ networks:
 
 volumes:
   storage_data:
-  vendor_data:
   redis_data:
   mdb_data:

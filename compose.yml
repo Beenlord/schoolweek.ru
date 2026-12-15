@@ -7,9 +7,14 @@ services:
       context: .
       target: dev
     volumes:
-      - .:/app/.
+      - ./.env:/app/.env
+      - ./app:/app/app
+      - ./bootstrap/app.php:/app/bootstrap/app.php
+      - ./config:/app/config
+      - ./database:/app/database
+      - ./routes:/app/routes
+      - ./public/favicon:/app/public/favicon
       - storage_data:/app/storage
-      - vendor_data:/app/vendor
     environment:
       REDIS_HOST: ${REDIS_HOST:-redis}
       DB_HOST: ${DB_HOST:-mariadb}
@@ -65,6 +70,5 @@ networks:
 
 volumes:
   storage_data:
-  vendor_data:
   redis_data:
   mdb_data:

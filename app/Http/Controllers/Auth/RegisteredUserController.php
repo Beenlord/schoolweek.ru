@@ -4,24 +4,22 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
-use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
-use Inertia\Inertia;
-use Inertia\Response;
 
 class RegisteredUserController extends Controller
 {
-    public function create(): Response
+    public function secretQuestions(): JsonResponse
     {
-        return Inertia::render('Register', [
+        return response()->json([
             'secretQuestions' => config('secret_questions.list'),
         ]);
     }
 
-    public function store(Request $request): RedirectResponse
+    public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
@@ -38,7 +36,10 @@ class RegisteredUserController extends Controller
         // только что зарегистрировавшийся пользователь — единственный, кого приложение забывает
         // по истечении сессии.
         Auth::login($user, true);
+        $request->session()->regenerate();
 
-        return redirect()->route('now');
+        return response()->json([
+            'user' => $user->only(['id', 'name', 'email', 'timezone']),
+        ], 201);
     }
 }
