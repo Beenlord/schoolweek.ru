@@ -2,9 +2,20 @@ name: 'Lemonade'
 
 services:
 
-  app:
-    image: lemonade-php:prod
+  web:
+    build:
+      context: .
+      target: web
+    networks:
+      - default
+      - mainet
+    depends_on:
+      app:
+        condition: service_healthy
     restart: unless-stopped
+    container_name: lemoplaner-web
+
+  app:
     build:
       context: .
       target: prod
@@ -17,36 +28,23 @@ services:
       DB_DATABASE: ${DB_DATABASE:-${APP_NAME}}
       DB_USERNAME: ${DB_USERNAME:-${APP_NAME}}
       DB_PASSWORD: ${DB_PASSWORD:-${APP_NAME}}
+    networks:
+      - default
     healthcheck:
       test: ["CMD", "php", "-r", "exit(fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
       interval: 5s
       timeout: 3s
       retries: 12
-    networks:
-      - default
     depends_on:
       mariadb:
         condition: service_healthy
       redis:
         condition: service_healthy
-    container_name: "${APP_NAME}_0_APP"
-
-  limonade-app:
     restart: unless-stopped
-    build:
-      context: .
-      target: web
-    container_name: limonade-app
-    depends_on:
-      app:
-        condition: service_healthy
-    networks:
-      - default
-      - mainet
+    container_name: lemoplaner-app
 
   mariadb:
     image: mariadb:11.1
-    restart: unless-stopped
     volumes:
       - mdb_data:/var/lib/mysql
     environment:
@@ -54,30 +52,31 @@ services:
       MARIADB_USER: ${DB_USERNAME:-${APP_NAME}}
       MARIADB_PASSWORD: ${DB_PASSWORD:-${APP_NAME}}
       MARIADB_ROOT_PASSWORD: root
+    networks:
+      - default
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 30s
-    networks:
-      - default
-    container_name: "${APP_NAME}_1_DB"
+    restart: unless-stopped
+    container_name: lemoplaner-db
 
   redis:
     image: redis:7
-    restart: unless-stopped
     volumes:
       - redis_data:/data
+    networks:
+      - default
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
       start_period: 10s
-    networks:
-      - default
-    container_name: "${APP_NAME}_2_REDIS"
+    restart: unless-stopped
+    container_name: lemoplaner-redis
 
 networks:
   default:
