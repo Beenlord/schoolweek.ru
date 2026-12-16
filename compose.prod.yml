@@ -42,6 +42,7 @@ services:
         condition: service_healthy
     networks:
       - default
+      - mainet
 
   mariadb:
     image: mariadb:11.1
@@ -80,6 +81,8 @@ services:
 
 networks:
   default:
+  mainet:
+    external: true
 
 volumes:
   storage_data:
