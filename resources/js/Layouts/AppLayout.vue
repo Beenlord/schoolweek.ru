@@ -1,5 +1,5 @@
 <script setup>
-import { usePage } from '@inertiajs/vue3';
+import { useRoute } from 'vue-router';
 
 defineProps({
     // Страница сама помещается в экран и ей нужен overflow: visible (например, /now: во время
@@ -17,8 +17,8 @@ defineProps({
     homeLabel: { type: String, default: 'На главную' },
 });
 
-const page = usePage();
-const isProfileActive = () => page.url.startsWith('/me');
+const route = useRoute();
+const isProfileActive = () => route.name === 'profile';
 </script>
 
 <template>
@@ -57,9 +57,9 @@ const isProfileActive = () => page.url.startsWith('/me');
                  которого попадать пальцем становится трудно, и жертвовать им нельзя. -->
             <div class="no-scrollbar pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-3xl bg-paper/75 px-2 py-1.5 shadow-[0_8px_28px_-12px_rgba(58,50,38,0.45)] ring-1 ring-paper-line/50 backdrop-blur-xl">
                 <component
-                    :is="homeHandler ? 'button' : 'a'"
+                    :is="homeHandler ? 'button' : 'RouterLink'"
                     :type="homeHandler ? 'button' : null"
-                    :href="homeHandler ? null : '/now'"
+                    :to="homeHandler ? null : '/now'"
                     :aria-label="homeLabel"
                     :title="homeLabel"
                     class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xl leading-none transition-colors hover:bg-today/60"
@@ -73,8 +73,8 @@ const isProfileActive = () => page.url.startsWith('/me');
                 <!-- Активная вкладка помечается заливкой-«таблеткой» под иконкой, как индикатор
                      в Material 3: одного изменения цвета мало — на размытой подложке разница
                      между двумя оттенками почти не читается. -->
-                <a
-                    href="/me"
+                <RouterLink
+                    to="/me"
                     aria-label="Профиль"
                     class="flex h-11 shrink-0 items-center justify-center rounded-full transition-colors"
                     :class="isProfileActive() ? 'w-14 bg-today text-accent-dark' : 'w-11 text-ink-muted hover:bg-today/60'"
@@ -83,7 +83,7 @@ const isProfileActive = () => page.url.startsWith('/me');
                         <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
                         <circle cx="12" cy="7" r="4" />
                     </svg>
-                </a>
+                </RouterLink>
             </div>
         </nav>
     </div>

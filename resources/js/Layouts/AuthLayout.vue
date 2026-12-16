@@ -5,7 +5,7 @@
     <div class="flex min-h-dvh items-center justify-center bg-paper px-4 py-10">
         <div class="w-full max-w-sm">
             <div class="mb-6 text-center">
-                <a href="/" class="font-hand text-4xl leading-none text-ink">Lemonade 🍹</a>
+                <RouterLink to="/" class="font-hand text-4xl leading-none text-ink">Lemonade 🍹</RouterLink>
             </div>
 
             <div class="ruled-paper rounded-xl bg-paper p-6 shadow-sm ring-1 ring-paper-line/70">

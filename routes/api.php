@@ -2,17 +2,36 @@
 
 use App\Http\Controllers\Api\DayController;
 use App\Http\Controllers\Api\EventController;
+use App\Http\Controllers\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Auth\PasswordRecoveryController;
+use App\Http\Controllers\Auth\RegisteredUserController;
+use App\Http\Controllers\ProfileController;
+use App\Http\Middleware\EnsureAccountMatches;
+use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 
-// Восстановление пароля — пошаговые AJAX-вызовы со страницы /forgot-password (email → секретный вопрос →
-// новый пароль), без авторизации.
-Route::post('/password/question', [PasswordRecoveryController::class, 'question'])->name('api.password.question');
-Route::post('/password/verify', [PasswordRecoveryController::class, 'verify'])->name('api.password.verify');
-Route::post('/password/reset', [PasswordRecoveryController::class, 'reset'])->name('api.password.reset');
+Route::get('/secret-questions', [RegisteredUserController::class, 'secretQuestions'])
+    ->name('api.secret-questions');
 
-// Данные дневника — AJAX поверх сессии внутри уже авторизованного приложения (см. README, «Пользователи и
-// аутентификация»), не самостоятельный публичный API.
+// Этим запросам нужна сессия и CSRF ещё до входа. Подключаем web
+// явно, чтобы не запускать ту же цепочку middleware дважды.
+Route::middleware('web')
+    ->withoutMiddleware(EnsureFrontendRequestsAreStateful::class)
+    ->group(function () {
+        Route::post('/login', [AuthenticatedSessionController::class, 'store'])->name('api.login');
+        Route::post('/register', [RegisteredUserController::class, 'store'])->name('api.register');
+        Route::post('/password/question', [PasswordRecoveryController::class, 'question'])->name('api.password.question');
+        Route::post('/password/verify', [PasswordRecoveryController::class, 'verify'])->name('api.password.verify');
+        Route::post('/password/reset', [PasswordRecoveryController::class, 'reset'])->name('api.password.reset');
+    });
+
 Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/session', [AuthenticatedSessionController::class, 'show'])->name('api.session');
+});
+
+Route::middleware(['auth:sanctum', EnsureAccountMatches::class])->group(function () {
+    Route::post('/logout', [AuthenticatedSessionController::class, 'destroy'])->name('api.logout');
+    Route::get('/profile', [ProfileController::class, 'show'])->name('api.profile.show');
+    Route::patch('/profile', [ProfileController::class, 'update'])->name('api.profile.update');
     Route::get('/weeks/{date}', [DayController::class, 'week'])->name('api.weeks.show');
 
     // Офлайн-синхронизация (см. README, «Offline и PWA»): sync — подтянуть чужие правки, batch —

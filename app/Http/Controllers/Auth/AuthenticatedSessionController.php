@@ -4,21 +4,22 @@ namespace App\Http\Controllers\Auth;
 
 use App\Auth\DeviceTokens;
 use App\Http\Controllers\Controller;
-use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
-use Inertia\Inertia;
-use Inertia\Response;
 
 class AuthenticatedSessionController extends Controller
 {
-    public function create(): Response
+    public function show(Request $request): JsonResponse
     {
-        return Inertia::render('Login');
+        return response()->json([
+            'user' => $request->user()->only(['id', 'name', 'email', 'timezone']),
+        ]);
     }
 
-    public function store(Request $request): RedirectResponse
+    public function store(Request $request): JsonResponse
     {
         $credentials = $request->validate([
             'email' => ['required', 'string', 'email'],
@@ -36,10 +37,10 @@ class AuthenticatedSessionController extends Controller
 
         $request->session()->regenerate();
 
-        return redirect()->route('now');
+        return $this->show($request);
     }
 
-    public function destroy(Request $request): RedirectResponse
+    public function destroy(Request $request): Response
     {
         // Пользователя и токен этого устройства забираем до logout() — после него $request->user()
         // уже пуст. Сам logout() серверную запись не трогает (см. DeviceRememberUserProvider),
@@ -56,6 +57,6 @@ class AuthenticatedSessionController extends Controller
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return redirect()->route('home');
+        return response()->noContent();
     }
 }

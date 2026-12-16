@@ -98,3 +98,23 @@ migrations.forEach((migration, index) => {
 
 /** Текущая версия схемы — она же версия, с которой открывается база. */
 export const LATEST_VERSION = migrations[migrations.length - 1].version;
+
+// Отдельная база сохраняет совместимость со старым приложением, которое
+// открывает lemonade версии 4. Перенос данных выполняется после входа.
+export const accountMigrations = [
+    {
+        version: 1,
+        up(db) {
+            const days = db.createObjectStore('days', { keyPath: ['userId', 'date'] });
+            days.createIndex('by-dirty', ['userId', 'dirty']);
+
+            db.createObjectStore('weeks', { keyPath: ['userId', 'weekStart'] });
+            const events = db.createObjectStore('events', { keyPath: ['userId', 'id'] });
+            events.createIndex('by-user', 'userId');
+
+            const conflicts = db.createObjectStore('conflicts', { keyPath: ['userId', 'id'] });
+            conflicts.createIndex('by-user', 'userId');
+            db.createObjectStore('metadata');
+        },
+    },
+];
